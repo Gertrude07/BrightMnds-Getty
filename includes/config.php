@@ -19,23 +19,17 @@ ini_set('display_errors', 1);
 // DATABASE CONFIGURATION
 // ========================================
 define('DB_HOST', 'localhost');
-define('DB_PORT', 3306);  // Default MySQL port
-define('DB_USER', 'logan.anabi');
-define('DB_PASS', 'Minushbest#0');
-define('DB_NAME', 'webtech_2025A_logan_anabi');
-
-// define('DB_HOST', 'localhost');
-// define('DB_PORT', 8889);  
-// define('DB_USER', 'localhost');
-// define('DB_PASS', 'root');
-// define('DB_NAME', 'bright_minds_db');
+define('DB_PORT', 3306);  // XAMPP default port
+define('DB_USER', 'root');  // XAMPP default user
+define('DB_PASS', '');  // XAMPP default password is EMPTY
+define('DB_NAME', 'bright_minds_db');
 
 // ========================================
 // APPLICATION SETTINGS
 // ========================================
 define('APP_NAME', 'Bright Minds');
 define('APP_VERSION', '2.0');
-define('BASE_URL', 'http://localhost:8888/bright-minds/'); // Changed this line 
+define('BASE_URL', 'http://localhost/BrightMinds/BrightMinds/'); // Adjust this to match your folder path
 define('TIMEZONE', 'UTC');
 
 // Set timezone
@@ -345,13 +339,29 @@ function update_streak($childID) {
     if (!$child) return 0;
 
     $lastActivity = $child['last_activity_date'];
-    $currentStreak = $child['streak_days'] ?? 0;
+    $currentStreak = intval($child['streak_days'] ?? 0);
     $today = date('Y-m-d');
 
-    if ($lastActivity === $today) {
+    // Handle NULL or empty last_activity_date
+    if (empty($lastActivity) || $lastActivity === null) {
+        // First time activity, set streak to 1
+        $db->query("
+            UPDATE children
+            SET streak_days = 1,
+                last_activity_date = ?
+            WHERE childID = ?
+        ", [$today, $childID]);
+        return 1;
+    }
+
+    // Convert to date string for comparison (handle datetime format)
+    $lastActivityDate = date('Y-m-d', strtotime($lastActivity));
+    $yesterday = date('Y-m-d', strtotime('-1 day'));
+
+    if ($lastActivityDate === $today) {
         // Already logged in today, do nothing
         return $currentStreak;
-    } elseif ($lastActivity === date('Y-m-d', strtotime('-1 day'))) {
+    } elseif ($lastActivityDate === $yesterday) {
         // Logged in yesterday, increment streak
         $newStreak = $currentStreak + 1;
         $db->query("

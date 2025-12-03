@@ -245,6 +245,69 @@ switch ($action) {
         }
 
         break;
+
+    case 'get-goals':
+        $childId = getCurrentChildId();
+        
+        // If child_id not in session, try to get it from user_id
+        if (!$childId) {
+            $userId = getCurrentUserId();
+            if ($userId) {
+                $child = $db->selectOne("SELECT childID FROM children WHERE userID = ?", [$userId]);
+                if ($child) {
+                    $childId = $child['childID'];
+                    $_SESSION['child_id'] = $childId; // Store in session for future use
+                }
+            }
+        }
+        
+        if (!$childId) {
+            error_log("get-goals: Child ID not found. UserID: " . getCurrentUserId() . ", SESSION: " . print_r($_SESSION, true));
+            jsonResponse(['success' => false, 'message' => 'Child ID not found'], 400);
+        }
+        
+        error_log("get-goals: Fetching goals for childID: " . $childId);
+        
+        // Create table if it doesn't exist
+        $db->query("
+            CREATE TABLE IF NOT EXISTS learning_goals (
+                goalID INT AUTO_INCREMENT PRIMARY KEY,
+                childID INT NOT NULL,
+                parentID INT NOT NULL,
+                goal_type VARCHAR(50) NOT NULL,
+                goal_description VARCHAR(255) NOT NULL,
+                target_value INT NOT NULL,
+                current_progress INT DEFAULT 0,
+                start_date DATE NOT NULL,
+                end_date DATE NOT NULL,
+                is_completed BOOLEAN DEFAULT FALSE,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (childID) REFERENCES children(childID) ON DELETE CASCADE,
+                FOREIGN KEY (parentID) REFERENCES users(userID) ON DELETE CASCADE,
+                INDEX idx_child (childID),
+                INDEX idx_parent (parentID),
+                INDEX idx_dates (start_date, end_date)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        ", []);
+        
+        // Get active goals (not completed, not expired)
+        // Show goals that are not completed and haven't expired yet
+        $today = date('Y-m-d');
+        $goals = $db->select("
+            SELECT * FROM learning_goals
+            WHERE childID = ?
+            AND (is_completed = FALSE OR is_completed = 0)
+            AND end_date >= ?
+            ORDER BY created_at DESC
+        ", [$childId, $today]);
+        
+        error_log("get-goals: Found " . count($goals) . " goals for childID: " . $childId);
+        
+        jsonResponse([
+            'success' => true,
+            'goals' => $goals
+        ]);
+        break;
         
     default:
         jsonResponse(['success' => false, 'message' => 'Invalid action'], 400);

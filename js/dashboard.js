@@ -10,12 +10,35 @@ let currentProfile = null;
 window.addEventListener('DOMContentLoaded', () => {
     console.log('=== Dashboard.js loaded ===');
 
-    // Skip dashboard initialization on quiz pages - they handle their own auth
+    // Skip dashboard initialization on quiz pages and other non-dashboard pages
     const currentPage = window.location.pathname.split('/').pop();
+    const currentPath = window.location.pathname;
     console.log('Current page:', currentPage);
 
-    if (currentPage === 'quiz-take.html' || currentPage.includes('quiz-take')) {
-        console.log('Skipping dashboard initialization on quiz page');
+    // Pages that should NOT run dashboard auth checks
+    const skipAuthPages = [
+        'quiz-take.html',
+        'quiz-take-backup.html',
+        'games.html',
+        'stories.html',
+        'achievements.html',
+        'story-read.html'
+    ];
+    
+    // Also skip if in games folder
+    if (currentPath.includes('/games/') || currentPage.includes('game')) {
+        console.log('Skipping dashboard initialization on game page');
+        return;
+    }
+    
+    if (skipAuthPages.includes(currentPage)) {
+        console.log('Skipping dashboard initialization on:', currentPage);
+        return;
+    }
+
+    // Only run auth check on actual dashboard page
+    if (currentPage !== 'dashboard.php' && currentPage !== 'dashboard.html') {
+        console.log('Not on dashboard page, skipping auth check');
         return;
     }
 
@@ -33,6 +56,7 @@ window.addEventListener('DOMContentLoaded', () => {
     loadProfile();
     loadParentInfo();
     loadRecentActivities();
+    loadGoals();
 }); 
 
 // Listen for profile update events (triggered when rewards are awarded)
@@ -44,6 +68,7 @@ window.addEventListener('profileUpdated', () => {
     console.log('Profile update event received, refreshing...');
     loadProfile();
     loadRecentActivities();
+    loadGoals(); // Also refresh goals
 });
 
 // Refresh profile when page becomes visible (user returns from game)
@@ -58,6 +83,7 @@ document.addEventListener('visibilitychange', () => {
         setTimeout(() => {
             loadProfile();
             loadRecentActivities();
+            loadGoals(); // Reload goals when page becomes visible
         }, 100);
     }
 });
@@ -73,6 +99,7 @@ window.addEventListener('focus', () => {
         setTimeout(() => {
             loadProfile();
             loadRecentActivities();
+            loadGoals(); // Reload goals when window gets focus
         }, 100);
     }
 });
@@ -87,32 +114,98 @@ window.addEventListener('pageshow', (event) => {
         console.log('Page loaded from cache, refreshing profile...');
         loadProfile();
         loadRecentActivities();
+        loadGoals(); // Reload goals
     }
 });
 
 /**
  * Check if user is authenticated
+ * Only runs on dashboard.php page - doesn't redirect if already on valid child pages
  */
-function checkAuth() {
-    const sessionData = localStorage.getItem('brightMindsSession');
-    if (!sessionData) {
-        window.location.href = 'index.html';
-        return;
+async function checkAuth() {
+    // Only redirect if we're actually on the dashboard page and role is wrong
+    const currentPage = window.location.pathname.split('/').pop();
+    if (currentPage !== 'dashboard.php' && currentPage !== 'dashboard.html') {
+        return; // Don't check/redirect on other pages
     }
     
+    // Check localStorage first - if it says child, allow access immediately
+    const sessionData = localStorage.getItem('brightMindsSession');
+    if (sessionData) {
+        try {
+            const userData = JSON.parse(sessionData);
+            if (userData.role === 'child') {
+                // User is a child in localStorage - verify with server in background but don't redirect
+                fetch('api/auth.php?action=verify')
+                    .then(res => res.json())
+                    .then(data => {
+                        if (data.success && data.user) {
+                            if (data.user.role === 'child') {
+                                // Update localStorage silently
+                                localStorage.setItem('brightMindsSession', JSON.stringify({
+                                    userId: data.user.userId,
+                                    username: data.user.username,
+                                    displayName: data.user.displayName,
+                                    email: data.user.email,
+                                    role: data.user.role,
+                                    avatar: data.user.avatar,
+                                    childID: data.user.childID
+                                }));
+                            }
+                            // Don't redirect even if role changed - let user stay on page
+                            // PHP already handled the redirect if needed
+                        }
+                    })
+                    .catch(err => console.log('Background auth check failed:', err));
+                return; // Allow access, don't redirect
+            }
+        } catch (e) {
+            // If parse fails, continue to server check
+        }
+    }
+    
+    // Only verify with server if localStorage doesn't have valid child session
     try {
-        const userData = JSON.parse(sessionData);
-        if (userData.role !== 'child') {
-            // Redirect to appropriate dashboard
-            if (userData.role === 'parent') {
-                window.location.href = 'parent-dashboard.php';
-            } else {
+        const response = await fetch('api/auth.php?action=verify');
+        const data = await response.json();
+        
+        if (!data.success || !data.user) {
+            localStorage.removeItem('brightMindsSession');
+            // Only redirect if we're on dashboard
+            if (currentPage === 'dashboard.php' || currentPage === 'dashboard.html') {
                 window.location.href = 'index.html';
             }
+            return;
         }
+        
+        // Store user data in localStorage regardless of role
+        localStorage.setItem('brightMindsSession', JSON.stringify({
+            userId: data.user.userId,
+            username: data.user.username,
+            displayName: data.user.displayName,
+            email: data.user.email,
+            role: data.user.role,
+            avatar: data.user.avatar,
+            childID: data.user.childID
+        }));
+        
+        // Only redirect if role is explicitly parent AND we're on child dashboard
+        // But don't redirect - let PHP handle it, or let user stay if they have localStorage
+        if (data.user.role === 'parent') {
+            // Don't redirect - let user stay, PHP already handled the redirect if needed
+            return;
+        }
+        
+        // If role is child, allow access
+        // No redirect needed
     } catch (error) {
         console.error('Error checking auth:', error);
-        window.location.href = 'index.html';
+        // Don't redirect on error - let user continue if they have localStorage session
+        // Only redirect if we're on dashboard and no session at all
+        const sessionData = localStorage.getItem('brightMindsSession');
+        if (!sessionData && (currentPage === 'dashboard.php' || currentPage === 'dashboard.html')) {
+            window.location.href = 'index.html';
+        }
     }
 }
 
@@ -146,6 +239,21 @@ async function loadProfile() {
 }
 
 /**
+ * Convert avatar string to emoji
+ */
+function getAvatarEmoji(avatarString) {
+    const avatarMap = {
+        'owl': '🦉',
+        'fox': '🦊',
+        'rabbit': '🐰',
+        'bear': '🐻',
+        'cat': '🐱',
+        'dog': '🐶'
+    };
+    return avatarMap[avatarString?.toLowerCase()] || '🦉';
+}
+
+/**
  * Display profile data
  */
 function displayProfile(profile) {
@@ -159,7 +267,11 @@ function displayProfile(profile) {
     console.log('Updating dashboard display. Coins:', profile.coins, 'XP:', profile.total_xp);
     
     if (userNameEl) userNameEl.textContent = profile.display_name || 'Explorer';
-    if (userAvatarEl) userAvatarEl.textContent = profile.avatar || '🦉';
+    if (userAvatarEl) {
+        // Convert avatar string to emoji
+        const avatarEmoji = getAvatarEmoji(profile.avatar);
+        userAvatarEl.textContent = avatarEmoji;
+    }
     if (xpEl) {
         xpEl.textContent = profile.total_xp || 0;
         console.log('XP element updated to:', xpEl.textContent);
@@ -203,12 +315,13 @@ async function loadParentInfo() {
  * Show "not linked" view
  */
 function showNotLinkedView() {
-    const parentSection = document.getElementById('parentLinkSection');
     const notLinkedView = document.getElementById('notLinkedView');
     const linkedView = document.getElementById('linkedView');
     
-    if (parentSection && notLinkedView && linkedView) {
+    if (notLinkedView) {
         notLinkedView.classList.remove('hidden');
+    }
+    if (linkedView) {
         linkedView.classList.add('hidden');
     }
 }
@@ -217,24 +330,25 @@ function showNotLinkedView() {
  * Show "linked" view with parent info
  */
 function showLinkedView(parent) {
-    const parentSection = document.getElementById('parentLinkSection');
     const notLinkedView = document.getElementById('notLinkedView');
     const linkedView = document.getElementById('linkedView');
     const parentUsernameEl = document.getElementById('parentUsername');
     const linkedDateEl = document.getElementById('linkedDate');
     
-    if (parentSection && notLinkedView && linkedView) {
+    if (notLinkedView) {
         notLinkedView.classList.add('hidden');
+    }
+    if (linkedView) {
         linkedView.classList.remove('hidden');
-        
-        if (parentUsernameEl) {
-            parentUsernameEl.textContent = parent.username || parent.email || 'Parent';
-        }
-        
-        if (linkedDateEl && parent.linkedDate) {
-            const date = new Date(parent.linkedDate);
-            linkedDateEl.textContent = date.toLocaleDateString();
-        }
+    }
+    
+    if (parentUsernameEl) {
+        parentUsernameEl.textContent = parent.username || parent.email || 'Parent';
+    }
+    
+    if (linkedDateEl && parent.linkedDate) {
+        const date = new Date(parent.linkedDate);
+        linkedDateEl.textContent = date.toLocaleDateString();
     }
 }
 
@@ -250,9 +364,9 @@ async function linkToParent() {
         return;
     }
     
-    // Validate format (PAR-XXXXX or LINK-XXXX)
-    if (!inviteCode.match(/^(PAR|LINK)-[A-Z0-9]{4,5}$/)) {
-        showToast('Invalid code format. Use PAR-XXXXX or LINK-XXXX', 'error');
+    // Validate format (PAR-XXXXX - 5 alphanumeric characters)
+    if (!inviteCode.match(/^PAR-[A-Z0-9]{5}$/)) {
+        showToast('Invalid code format. Use PAR-XXXXX (e.g., PAR-A7B3K)', 'error');
         return;
     }
     
@@ -274,15 +388,12 @@ async function linkToParent() {
             return;
         }
         
-        // Link to parent
-        const linkResponse = await fetch(`${API_BASE}?action=link-to-parent&code=${inviteCode}`, {
+        // Link to parent - send code in URL parameter
+        const linkResponse = await fetch(`${API_BASE}?action=link-to-parent&code=${encodeURIComponent(inviteCode)}`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                inviteCode: inviteCode
-            })
+            }
         });
         
         const linkData = await linkResponse.json();
@@ -305,49 +416,7 @@ async function linkToParent() {
     }
 }
 
-/**
- * Confirm unlink from parent
- */
-function confirmUnlinkParent() {
-    const confirmed = confirm(
-        'Are you sure you want to unlink from your parent account?\n\n' +
-        'Your parent will no longer be able to see your progress.'
-    );
-    
-    if (confirmed) {
-        unlinkFromParent();
-    }
-}
-
-/**
- * Unlink from parent account
- */
-async function unlinkFromParent() {
-    try {
-        const response = await fetch(`${API_BASE}?action=unlink-parent`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            }
-        });
-        
-        const data = await response.json();
-        
-        if (data.success) {
-            showToast('Successfully unlinked from parent account', 'success');
-
-            // Reload the page to show updated parent link status
-            setTimeout(() => {
-                window.location.reload();
-            }, 1500);
-        } else {
-            showToast(data.message || 'Failed to unlink account', 'error');
-        }
-    } catch (error) {
-        console.error('Error unlinking from parent:', error);
-        showToast('An error occurred. Please try again.', 'error');
-    }
-}
+// Unlink functionality removed - only parent can unlink children
 
 /**
  * Load recent activities
@@ -829,6 +898,11 @@ async function awardXP(xp, coins = 0) {
             }
         }
 
+        // Dispatch custom event to notify dashboard to refresh
+        window.dispatchEvent(new CustomEvent('profileUpdated', {
+            detail: { stats: data.stats }
+        }));
+
         // Refresh profile to show updated stats
         setTimeout(() => {
             if (typeof loadProfile === 'function') {
@@ -890,5 +964,100 @@ function updateLocalStats(stats) {
         }
     } catch (error) {
         console.error('Error updating local stats:', error);
+    }
+}
+
+/**
+ * Load goals for child dashboard
+ */
+async function loadGoals() {
+    const goalsSection = document.getElementById('goalsSection');
+    const goalsList = document.getElementById('goalsList');
+    
+    if (!goalsSection || !goalsList) {
+        return; // Goals section doesn't exist on this page
+    }
+    
+    try {
+        const response = await fetch(`${API_BASE}?action=get-goals&_t=${Date.now()}`);
+        const data = await response.json();
+        
+        console.log('Goals API response:', data);
+        
+        if (!data.success) {
+            console.error('Goals API error:', data.message);
+            goalsList.innerHTML = `
+                <div style="text-align: center; padding: 20px; opacity: 0.9;">
+                    <p>Error loading goals. Please try again.</p>
+                </div>
+            `;
+            return;
+        }
+        
+        if (!data.goals || data.goals.length === 0) {
+            goalsList.innerHTML = `
+                <div style="text-align: center; padding: 20px; opacity: 0.9;">
+                    <p>No goals set for today. Keep learning! 🌟</p>
+                </div>
+            `;
+            return;
+        }
+        
+        // Filter to show only active goals
+        const activeGoals = data.goals.filter(goal => {
+            const endDate = new Date(goal.end_date);
+            return !goal.is_completed && endDate >= new Date();
+        });
+        
+        if (activeGoals.length === 0) {
+            goalsList.innerHTML = `
+                <div style="text-align: center; padding: 20px; opacity: 0.9;">
+                    <p>No active goals. Great job! 🎉</p>
+                </div>
+            `;
+            return;
+        }
+        
+        goalsList.innerHTML = activeGoals.map(goal => {
+            const progress = goal.current_progress || 0;
+            const target = goal.target_value;
+            const percent = Math.min(100, Math.round((progress / target) * 100));
+            const endDate = new Date(goal.end_date);
+            const daysLeft = Math.ceil((endDate - new Date()) / (1000 * 60 * 60 * 24));
+            
+            return `
+                <div style="background: rgba(255,255,255,0.15); padding: 15px; margin: 10px 0; border-radius: 10px; backdrop-filter: blur(10px);">
+                    <div style="display: flex; justify-content: space-between; align-items: start; margin-bottom: 10px;">
+                        <div style="flex: 1;">
+                            <div style="font-weight: bold; font-size: 1.1rem; margin-bottom: 5px;">
+                                ${goal.goal_description}
+                            </div>
+                            <div style="opacity: 0.9; font-size: 0.9rem;">
+                                ${goal.goal_type.replace('_', ' ')} • Target: ${target}
+                            </div>
+                        </div>
+                    </div>
+                    <div style="margin-top: 10px;">
+                        <div style="display: flex; justify-content: space-between; margin-bottom: 5px; opacity: 0.9;">
+                            <span style="font-size: 0.9rem;">Progress: ${progress} / ${target}</span>
+                            <span style="font-size: 0.9rem; font-weight: bold;">${percent}%</span>
+                        </div>
+                        <div style="background: rgba(255,255,255,0.3); border-radius: 10px; height: 20px; overflow: hidden;">
+                            <div style="background: white; height: 100%; width: ${percent}%; transition: width 0.3s; border-radius: 10px;"></div>
+                        </div>
+                        <div style="opacity: 0.8; font-size: 0.8rem; margin-top: 5px;">
+                            ${daysLeft > 0 ? `${daysLeft} days left` : daysLeft === 0 ? 'Ends today!' : 'Expired'}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }).join('');
+    } catch (error) {
+        console.error('Error loading goals:', error);
+        goalsList.innerHTML = `
+            <div style="text-align: center; padding: 20px; opacity: 0.9;">
+                <p>Unable to load goals</p>
+            </div>
+        `;
     }
 }

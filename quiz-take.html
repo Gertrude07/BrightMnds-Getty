@@ -650,9 +650,16 @@
                         console.error('Celebrations object not found! Check if celebrations.js is loaded.');
                     }
 
-                    // Update local display using dashboard function if available
-                    if (typeof awardXP === 'function') {
-                        setTimeout(() => awardXP(xpEarned, coinsEarned), 1000);
+                    // Dispatch event to refresh dashboard stats
+                    window.dispatchEvent(new CustomEvent('profileUpdated', {
+                        detail: { stats: data.stats }
+                    }));
+                    
+                    // If on dashboard, refresh profile
+                    if (typeof loadProfile === 'function') {
+                        setTimeout(() => {
+                            loadProfile();
+                        }, 1000);
                     }
                 } else {
                     console.error('Quiz submission failed:', data.message);

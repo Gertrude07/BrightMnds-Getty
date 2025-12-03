@@ -12,19 +12,37 @@ if (!isLoggedIn()) {
     exit;
 }
 
-// Verify user is a child
+// Verify user is a child - but be less aggressive about redirects
 $db = getDB();
-$user = $db->selectOne("SELECT role FROM users WHERE userID = ?", [getCurrentUserId()]);
 
-if (!$user || $user['role'] !== 'child') {
-    // If not a child, redirect based on role
-    if ($user && $user['role'] === 'parent') {
-        header('Location: parent-dashboard.php');
-        exit;
-    }
+// Check if user is logged in first
+if (!isLoggedIn()) {
     header('Location: index.html');
     exit;
 }
+
+$userId = getCurrentUserId();
+
+if (!$userId) {
+    // No user ID in session - redirect to login
+    header('Location: index.html');
+    exit;
+}
+
+$user = $db->selectOne("SELECT role FROM users WHERE userID = ?", [$userId]);
+
+// Only redirect if we have a valid user record AND role is definitely wrong
+// Don't redirect if user is null - let JavaScript handle it
+if ($user && isset($user['role'])) {
+    // Only redirect if role is explicitly parent - don't redirect for any other case
+    if ($user['role'] === 'parent') {
+        header('Location: parent-dashboard.php');
+        exit;
+    }
+    // For any other role (including null or unexpected), allow page to load
+    // JavaScript will handle the final auth check
+}
+// If user is null or role is not set, allow page to load - JavaScript will handle final auth check
 
 // Get child data for initial page load
 $childId = getCurrentChildId();
@@ -123,6 +141,10 @@ if ($childId) {
             background: rgba(255,255,255,0.3);
             border-color: rgba(255,255,255,0.5);
         }
+        
+        .hidden {
+            display: none !important;
+        }
     </style>
 </head>
 <body>
@@ -132,7 +154,12 @@ if ($childId) {
         <!-- Header -->
         <div class="dashboard-header">
             <div class="user-profile">
-                <div class="user-avatar" id="userAvatar"><?php echo htmlspecialchars($childData['avatar'] ?? '🦉'); ?></div>
+                <div class="user-avatar" id="userAvatar"><?php 
+                    // Convert avatar string to emoji
+                    $avatarMap = ['owl' => '🦉', 'fox' => '🦊', 'rabbit' => '🐰', 'bear' => '🐻', 'cat' => '🐱', 'dog' => '🐶'];
+                    $avatar = $childData['avatar'] ?? 'owl';
+                    echo htmlspecialchars($avatarMap[$avatar] ?? '🦉'); 
+                ?></div>
                 <div>
                     <h1>Welcome back, <span id="userName"><?php echo htmlspecialchars($childData['display_name'] ?? 'Explorer'); ?></span>! 👋</h1>
                     <p>Ready for another adventure?</p>
@@ -165,47 +192,46 @@ if ($childId) {
         
         <!-- Parent Linking Section -->
         <div class="parent-link-section" id="parentLinkSection">
-<?php
-// Check if parent is linked
-if (!isParentLinked($childId)) { 
-    // SHOW IF NOT LINKED
-    echo '
-        <div id="notLinkedView">
-            <h3>🔗 Link to Parent Account</h3>
-            <p>Connect with your parent so they can track your amazing progress!</p>
-            <input 
-                type="text" 
-                id="parentInviteCode"
-                class="parent-link-input"
-                placeholder="Enter parent code (e.g., PAR-A7B3K or LINK-8X4Y)" 
-                maxlength="12">
-            <button onclick="linkToParent()" class="btn btn-primary" style="width: 100%;">
-                🚀 Link My Account
-            </button>
-        </div>
-    ';
-} else {
-    // SHOW IF LINKED
-    echo '
-        <div id="linkedView">
-            <h3>✅ Connected to Parent</h3>
-            <div class="parent-info">
-                <p>
-                    <strong>Parent:</strong> 
-                    <span id="parentUsername">Loading...</span>
-                </p>
-                <p>
-                    <strong>Linked since:</strong> 
-                    <span id="linkedDate">Loading...</span>
+            <!-- Not Linked View -->
+            <div id="notLinkedView" <?php echo isParentLinked($childId) ? 'class="hidden"' : ''; ?>>
+                <h3>🔗 Link to Parent Account</h3>
+                <p>Connect with your parent so they can track your amazing progress!</p>
+                <input 
+                    type="text" 
+                    id="parentInviteCode"
+                    class="parent-link-input"
+                    placeholder="Enter parent code (e.g., PAR-A7B3K)" 
+                    maxlength="12">
+                <button onclick="linkToParent()" class="btn btn-primary" style="width: 100%;">
+                    🚀 Link My Account
+                </button>
+            </div>
+            
+            <!-- Linked View -->
+            <div id="linkedView" <?php echo !isParentLinked($childId) ? 'class="hidden"' : ''; ?>>
+                <h3>✅ Connected to Parent</h3>
+                <div class="parent-info">
+                    <p>
+                        <strong>Parent:</strong> 
+                        <span id="parentUsername">Loading...</span>
+                    </p>
+                    <p>
+                        <strong>Linked since:</strong> 
+                        <span id="linkedDate">Loading...</span>
+                    </p>
+                </div>
+                <p style="margin-top: 15px; opacity: 0.9; font-size: 0.9rem;">
+                    Your parent can manage this connection from their dashboard.
                 </p>
             </div>
-            <button onclick="confirmUnlinkParent()" class="btn-unlink">
-                🔓 Unlink from Parent
-            </button>
+        
+        <!-- Goals Section -->
+        <div id="goalsSection" style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 20px; border-radius: 15px; margin: 20px 0; color: white;">
+            <h3 style="margin: 0 0 15px 0; display: flex; align-items: center; gap: 10px;">🎯 Your Goals</h3>
+            <div id="goalsList">
+                <div style="text-align: center; padding: 20px; opacity: 0.9;">Loading goals...</div>
+            </div>
         </div>
-    ';
-}
-?>
         
         <!-- Activities -->
         <h2 style="color: var(--primary-blue); margin: 20px 0; font-size: 2rem;">Choose Your Activity</h2>

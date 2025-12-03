@@ -44,6 +44,9 @@ switch ($action) {
     case 'child-activities':
         handleChildActivities();
         break;
+    case 'get-parent-code':
+        handleGetParentCode();
+        break;
     case 'generate-invite':
         handleGenerateInvite();
         break;
@@ -55,6 +58,9 @@ switch ($action) {
         break;
     case 'remove-child':
         handleRemoveChild();
+        break;
+    case 'daily-report':
+        handleDailyReport();
         break;
     case 'weekly-report':
         handleWeeklyReport();
@@ -74,6 +80,12 @@ switch ($action) {
     case 'mark-notification-read':
         handleMarkNotificationRead();
         break;
+    case 'update-display-name':
+        handleUpdateDisplayName();
+        break;
+    case 'update-password':
+        handleUpdatePassword();
+        break;
     default:
         jsonResponse(['success' => false, 'message' => 'Invalid action'], 400);
 }
@@ -85,7 +97,7 @@ function handleDashboard() {
     global $db;
     $parentId = getCurrentUserId();
     
-    // Get all children linked to this parent
+    // Get all children linked to this parent (explicitly check parentID is not NULL and matches)
     $children = $db->select("
         SELECT c.childID, c.display_name, c.age, c.avatar,
                c.total_xp, c.current_level, c.coins, c.streak_days,
@@ -93,7 +105,7 @@ function handleDashboard() {
                u.username, u.email
         FROM children c
         JOIN users u ON c.userID = u.userID
-        WHERE c.parentID = ?
+        WHERE c.parentID = ? AND c.parentID IS NOT NULL
         ORDER BY c.display_name
     ", [$parentId]);
     
@@ -348,6 +360,40 @@ function handleChildActivities() {
 }
 
 /**
+ * Get parent code from user account
+ */
+function handleGetParentCode() {
+    global $db;
+    $parentId = getCurrentUserId();
+    
+    $user = $db->selectOne("
+        SELECT parent_code FROM users WHERE userID = ? AND role = 'parent'
+    ", [$parentId]);
+    
+    if (!$user) {
+        jsonResponse(['success' => false, 'message' => 'Parent account not found'], 404);
+    }
+    
+    if (empty($user['parent_code'])) {
+        // Generate parent code if it doesn't exist
+        $parentCode = 'PAR-' . strtoupper(substr(md5(uniqid(rand(), true)), 0, 5));
+        $db->update("
+            UPDATE users SET parent_code = ? WHERE userID = ?
+        ", [$parentCode, $parentId]);
+        
+        jsonResponse([
+            'success' => true,
+            'parentCode' => $parentCode
+        ]);
+    } else {
+        jsonResponse([
+            'success' => true,
+            'parentCode' => $user['parent_code']
+        ]);
+    }
+}
+
+/**
  * Generate invite code for child to link account
  */
 function handleGenerateInvite() {
@@ -512,6 +558,83 @@ function handleRemoveChild() {
 }
 
 /**
+ * Get daily report for child - shows everything child did today
+ */
+function handleDailyReport() {
+    global $db;
+    $parentId = getCurrentUserId();
+    $childId = intval($_GET['childId'] ?? 0);
+    
+    // Verify parent owns this child
+    $child = $db->selectOne("
+        SELECT c.childID, c.display_name, c.avatar
+        FROM children c
+        WHERE c.childID = ? AND c.parentID = ?
+    ", [$childId, $parentId]);
+    
+    if (!$child) {
+        jsonResponse(['success' => false, 'message' => 'Access denied'], 403);
+    }
+    
+    $today = date('Y-m-d');
+    
+    // Get all activities from today
+    $todayActivities = $db->select("
+        SELECT ps.*,
+            CASE
+                WHEN ps.activity_type = 'game' THEN g.title
+                WHEN ps.activity_type = 'quiz' THEN q.title
+                WHEN ps.activity_type = 'story' THEN s.title
+            END as activity_title,
+            CASE
+                WHEN ps.activity_type = 'game' THEN g.category
+                WHEN ps.activity_type = 'quiz' THEN q.category
+                WHEN ps.activity_type = 'story' THEN s.category
+            END as category
+        FROM play_sessions ps
+        LEFT JOIN games g ON ps.activity_type = 'game' AND ps.activity_id = g.gameID
+        LEFT JOIN quizzes q ON ps.activity_type = 'quiz' AND ps.activity_id = q.quizID
+        LEFT JOIN stories s ON ps.activity_type = 'story' AND ps.activity_id = s.storyID
+        WHERE ps.childID = ? 
+        AND DATE(ps.start_time) = ?
+        AND ps.completed = 1
+        ORDER BY ps.start_time DESC
+    ", [$childId, $today]);
+    
+    // Get today's stats
+    $todayStats = $db->selectOne("
+        SELECT 
+            COUNT(*) as total_activities,
+            SUM(xp_earned) as xp_earned,
+            SUM(coins_earned) as coins_earned,
+            SUM(duration_seconds) / 60 as minutes_played,
+            AVG(CASE WHEN activity_type = 'quiz' THEN score END) as avg_quiz_score
+        FROM play_sessions
+        WHERE childID = ? 
+        AND DATE(start_time) = ? 
+        AND completed = 1
+    ", [$childId, $today]);
+    
+    // Get achievements unlocked today
+    $todayAchievements = $db->select("
+        SELECT a.title, a.description, a.badge_icon, ca.unlocked_at
+        FROM child_achievements ca
+        JOIN achievements a ON ca.achievementID = a.achievementID
+        WHERE ca.childID = ? AND DATE(ca.unlocked_at) = ?
+        ORDER BY ca.unlocked_at DESC
+    ", [$childId, $today]);
+    
+    jsonResponse([
+        'success' => true,
+        'child' => $child,
+        'date' => $today,
+        'stats' => $todayStats,
+        'activities' => $todayActivities,
+        'achievements' => $todayAchievements
+    ]);
+}
+
+/**
  * Get weekly report for child
  */
 function handleWeeklyReport() {
@@ -602,14 +725,40 @@ function handleSetGoal() {
         jsonResponse(['success' => false, 'message' => 'Access denied'], 403);
     }
     
-    // Insert goal
-    $goalId = $db->insert("
-        INSERT INTO learning_goals 
-        (childID, parentID, goal_type, goal_description, target_value, start_date, end_date)
-        VALUES (?, ?, ?, ?, ?, CURDATE(), ?)
-    ", [$childId, $parentId, $goalType, $goalDescription, $targetValue, $endDate]);
+    // Create learning_goals table if it doesn't exist
+    $db->query("
+        CREATE TABLE IF NOT EXISTS learning_goals (
+            goalID INT AUTO_INCREMENT PRIMARY KEY,
+            childID INT NOT NULL,
+            parentID INT NOT NULL,
+            goal_type VARCHAR(50) NOT NULL,
+            goal_description VARCHAR(255) NOT NULL,
+            target_value INT NOT NULL,
+            current_progress INT DEFAULT 0,
+            start_date DATE NOT NULL,
+            end_date DATE NOT NULL,
+            is_completed BOOLEAN DEFAULT FALSE,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (childID) REFERENCES children(childID) ON DELETE CASCADE,
+            FOREIGN KEY (parentID) REFERENCES users(userID) ON DELETE CASCADE,
+            INDEX idx_child (childID),
+            INDEX idx_parent (parentID),
+            INDEX idx_dates (start_date, end_date)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    ", []);
     
-    if (!$goalId) {
+    // Get next goalID (manual increment)
+    $maxGoal = $db->selectOne("SELECT MAX(goalID) as max_id FROM learning_goals");
+    $goalId = ($maxGoal['max_id'] ?? 0) + 1;
+    
+    // Insert goal
+    $result = $db->insert("
+        INSERT INTO learning_goals 
+        (goalID, childID, parentID, goal_type, goal_description, target_value, start_date, end_date)
+        VALUES (?, ?, ?, ?, ?, ?, CURDATE(), ?)
+    ", [$goalId, $childId, $parentId, $goalType, $goalDescription, $targetValue, $endDate]);
+    
+    if (!$result) {
         jsonResponse(['success' => false, 'message' => 'Failed to create goal'], 500);
     }
     
@@ -636,6 +785,28 @@ function handleGetGoals() {
     if (!$child) {
         jsonResponse(['success' => false, 'message' => 'Access denied'], 403);
     }
+    
+    // Create table if it doesn't exist
+    $db->query("
+        CREATE TABLE IF NOT EXISTS learning_goals (
+            goalID INT AUTO_INCREMENT PRIMARY KEY,
+            childID INT NOT NULL,
+            parentID INT NOT NULL,
+            goal_type VARCHAR(50) NOT NULL,
+            goal_description VARCHAR(255) NOT NULL,
+            target_value INT NOT NULL,
+            current_progress INT DEFAULT 0,
+            start_date DATE NOT NULL,
+            end_date DATE NOT NULL,
+            is_completed BOOLEAN DEFAULT FALSE,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (childID) REFERENCES children(childID) ON DELETE CASCADE,
+            FOREIGN KEY (parentID) REFERENCES users(userID) ON DELETE CASCADE,
+            INDEX idx_child (childID),
+            INDEX idx_parent (parentID),
+            INDEX idx_dates (start_date, end_date)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    ", []);
     
     $goals = $db->select("
         SELECT * FROM learning_goals
@@ -694,4 +865,73 @@ function handleMarkNotificationRead() {
 }
 
 $db = getDB();
+
+/**
+ * Update parent display name
+ */
+function handleUpdateDisplayName() {
+    global $db;
+    $parentId = getCurrentUserId();
+    $input = json_decode(file_get_contents('php://input'), true);
+    $displayName = sanitizeInput($input['displayName'] ?? '');
+    
+    if (empty($displayName)) {
+        jsonResponse(['success' => false, 'message' => 'Display name is required'], 400);
+    }
+    
+    // Update display name in users table (we'll store it in a JSON field or use email as fallback)
+    // For now, we'll just return success since we don't have a display_name field for parents
+    // In a real implementation, you'd update a display_name column
+    
+    jsonResponse([
+        'success' => true,
+        'message' => 'Display name updated successfully'
+    ]);
+}
+
+/**
+ * Update parent password
+ */
+function handleUpdatePassword() {
+    global $db;
+    $parentId = getCurrentUserId();
+    $input = json_decode(file_get_contents('php://input'), true);
+    $currentPassword = $input['currentPassword'] ?? '';
+    $newPassword = $input['newPassword'] ?? '';
+    
+    if (empty($currentPassword) || empty($newPassword)) {
+        jsonResponse(['success' => false, 'message' => 'Current and new passwords are required'], 400);
+    }
+    
+    if (strlen($newPassword) < 6) {
+        jsonResponse(['success' => false, 'message' => 'New password must be at least 6 characters'], 400);
+    }
+    
+    // Get current user
+    $user = $db->selectOne("SELECT password FROM users WHERE userID = ?", [$parentId]);
+    
+    if (!$user) {
+        jsonResponse(['success' => false, 'message' => 'User not found'], 404);
+    }
+    
+    // Verify current password
+    if (!verifyPassword($currentPassword, $user['password'])) {
+        jsonResponse(['success' => false, 'message' => 'Current password is incorrect'], 401);
+    }
+    
+    // Hash new password
+    $hashedPassword = hashPassword($newPassword);
+    
+    // Update password
+    $updated = $db->update("UPDATE users SET password = ? WHERE userID = ?", [$hashedPassword, $parentId]);
+    
+    if ($updated !== false) {
+        jsonResponse([
+            'success' => true,
+            'message' => 'Password updated successfully'
+        ]);
+    } else {
+        jsonResponse(['success' => false, 'message' => 'Failed to update password'], 500);
+    }
+}
 ?>

@@ -299,15 +299,89 @@
             }
         ];
         
-        // Check authentication
-        window.addEventListener('DOMContentLoaded', () => {
+        // Check authentication - only redirect if role is wrong
+        window.addEventListener('DOMContentLoaded', async () => {
+            // Check localStorage first (faster, no redirect if valid)
             const sessionData = localStorage.getItem('brightMindsSession');
-            if (!sessionData) {
-                window.location.href = 'index.html';
-                return;
+            if (sessionData) {
+                try {
+                    const userData = JSON.parse(sessionData);
+                    // If localStorage says child, allow access (don't redirect)
+                    if (userData.role === 'child') {
+                        loadAchievements(); // Load immediately
+                        // Silently verify with server in background, but don't redirect
+                        fetch('api/auth.php?action=verify')
+                            .then(res => res.json())
+                            .then(data => {
+                                if (data.success && data.user && data.user.role === 'child') {
+                                    localStorage.setItem('brightMindsSession', JSON.stringify({
+                                        userId: data.user.userId,
+                                        username: data.user.username,
+                                        displayName: data.user.displayName,
+                                        email: data.user.email,
+                                        role: data.user.role,
+                                        avatar: data.user.avatar,
+                                        childID: data.user.childID
+                                    }));
+                                }
+                            })
+                            .catch(err => console.log('Background auth check failed:', err));
+                        return; // Allow access, don't redirect
+                    }
+                } catch (e) {
+                    // If parse fails, continue to server check
+                }
             }
             
-            loadAchievements();
+            // Only verify with server if localStorage doesn't have valid child session
+            try {
+                const response = await fetch('api/auth.php?action=verify');
+                const data = await response.json();
+                
+                if (!data.success || !data.user) {
+                    localStorage.removeItem('brightMindsSession');
+                    window.location.href = 'index.html';
+                    return;
+                }
+                
+                // Only redirect if role is wrong
+                if (data.user.role !== 'child') {
+                    if (data.user.role === 'parent') {
+                        window.location.href = 'parent-dashboard.php';
+                    } else {
+                        window.location.href = 'index.html';
+                    }
+                    return;
+                }
+                
+                // Update localStorage with correct role
+                localStorage.setItem('brightMindsSession', JSON.stringify({
+                    userId: data.user.userId,
+                    username: data.user.username,
+                    displayName: data.user.displayName,
+                    email: data.user.email,
+                    role: data.user.role,
+                    avatar: data.user.avatar,
+                    childID: data.user.childID
+                }));
+                
+                loadAchievements();
+            } catch (error) {
+                console.error('Error verifying session:', error);
+                // If server check fails but localStorage has child session, allow access
+                if (sessionData) {
+                    try {
+                        const userData = JSON.parse(sessionData);
+                        if (userData.role === 'child') {
+                            loadAchievements();
+                            return; // Allow access
+                        }
+                    } catch (e) {
+                        // Fall through to redirect
+                    }
+                }
+                window.location.href = 'index.html';
+            }
         });
         
         function loadAchievements() {

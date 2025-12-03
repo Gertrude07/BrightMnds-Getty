@@ -12,19 +12,37 @@ if (!isLoggedIn()) {
     exit;
 }
 
-// Verify user is a parent
+// Verify user is a parent - but be less aggressive about redirects
 $db = getDB();
-$user = $db->selectOne("SELECT role FROM users WHERE userID = ?", [getCurrentUserId()]);
 
-if (!$user || $user['role'] !== 'parent') {
-    // If not a parent, redirect based on role
-    if ($user && $user['role'] === 'child') {
-        header('Location: dashboard.php');
-        exit;
-    }
+// Check if user is logged in first
+if (!isLoggedIn()) {
     header('Location: parent-auth.html');
     exit;
 }
+
+$userId = getCurrentUserId();
+
+if (!$userId) {
+    // No user ID in session - redirect to login
+    header('Location: parent-auth.html');
+    exit;
+}
+
+$user = $db->selectOne("SELECT role FROM users WHERE userID = ?", [$userId]);
+
+// Only redirect if we have a valid user record AND role is definitely wrong
+// Don't redirect if user is null - let JavaScript handle it
+if ($user && isset($user['role'])) {
+    // Only redirect if role is explicitly child - don't redirect for any other case
+    if ($user['role'] === 'child') {
+        header('Location: dashboard.php');
+        exit;
+    }
+    // For any other role (including null or unexpected), allow page to load
+    // JavaScript will handle the final auth check
+}
+// If user is null or role is not set, allow page to load - JavaScript will handle final auth check
 
 // Get parent data for initial page load
 $parentData = $db->selectOne(
@@ -70,7 +88,7 @@ $parentData = $db->selectOne(
             
             <!-- Profile Dropdown -->
             <div class="profile-dropdown hidden" id="profileDropdown">
-                <button onclick="location.href='parent-settings.html'">⚙️ Settings</button>
+                <button onclick="switchTab('settings')">⚙️ Settings</button>
                 <button onclick="logout()">🚪 Logout</button>
             </div>
         </header>
@@ -81,6 +99,7 @@ $parentData = $db->selectOne(
             <button class="nav-tab" data-tab="children">👶 Children</button>
             <button class="nav-tab" data-tab="reports">📈 Reports</button>
             <button class="nav-tab" data-tab="goals">🎯 Goals</button>
+            <button class="nav-tab" data-tab="settings">⚙️ Settings</button>
         </nav>
         
         <!-- Overview Tab -->
@@ -132,7 +151,7 @@ $parentData = $db->selectOne(
                         <span class="btn-icon">📥</span>
                         Export All Reports
                     </button>
-                    <button class="action-btn" onclick="location.href='parent-settings.html'">
+                    <button class="action-btn" onclick="switchTab('settings')">
                         <span class="btn-icon">⚙️</span>
                         Manage Settings
                     </button>

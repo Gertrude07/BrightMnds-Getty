@@ -381,7 +381,6 @@ function createSession($userId, $role, $childId = null, $rememberMe = false) {
     );
     
     // Set session variables
-    session_start();
 
     $_SESSION['user_id'] = $userId;
     $_SESSION['role'] = $role;
@@ -395,6 +394,10 @@ function createSession($userId, $role, $childId = null, $rememberMe = false) {
     if ($rememberMe) {
         setcookie(SESSION_NAME, session_id(), time() + $lifetime, '/');
     }
+    
+    // CRITICAL: Force session write before exit
+    session_write_close();
+    session_start();
     
     return $sessionToken;
 }
